@@ -1,0 +1,20 @@
+{
+  "domain": "cobofra",
+  "name": "Cobofra Hood",
+  "bluetooth": [
+    {
+      "service_uuid": "a0e40000-daa1-4a1f-8adc-78f736d2d474",
+      "connectable": true
+    }
+  ],
+  "codeowners": ["@Soren-Knudsen"],
+  "config_flow": true,
+  "dependencies": ["bluetooth_adapters"],
+  "documentation": "https://github.com/Soren-Knudsen/cobofra-hood",
+  "integration_type": "device",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/Soren-Knudsen/cobofra-hood/issues",
+  "loggers": ["custom_components.cobofra"],
+  "requirements": [],
+  "version": "0.1.0"
+}

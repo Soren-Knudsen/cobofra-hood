@@ -1,0 +1,49 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "Connect to the hood",
+        "description": "Close the MY HOOD app on every phone first.",
+        "data": {
+          "address": "Hood",
+          "pin": "PIN"
+        },
+        "data_description": {
+          "pin": "The four digits you use in the MY HOOD app."
+        }
+      },
+      "reconfigure": {
+        "title": "Change the PIN",
+        "data": {
+          "pin": "PIN"
+        },
+        "data_description": {
+          "pin": "The four digits you use in the MY HOOD app."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not connect. Close the MY HOOD app and check that a Bluetooth adapter or proxy is near the hood.",
+      "invalid_pin": "The PIN must be four digits.",
+      "wrong_pin": "The hood uses a different PIN."
+    },
+    "abort": {
+      "already_configured": "This hood is already set up.",
+      "already_in_progress": "This hood is already being set up.",
+      "no_devices_found": "No hood found. Close the MY HOOD app and check that a Bluetooth adapter or proxy is near the hood.",
+      "reconfigure_successful": "The PIN was changed."
+    }
+  },
+  "exceptions": {
+    "command_failed": {
+      "message": "The hood did not do it: {error}"
+    },
+    "not_reachable": {
+      "message": "{error}. {reason}"
+    },
+    "wrong_pin": {
+      "message": "The hood uses a different PIN. Use Reconfigure to change it."
+    }
+  }
+}

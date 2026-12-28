@@ -1,0 +1,5 @@
+.venv/
+__pycache__/
+.pytest_cache/
+# Raw traces hold all of the phone's Bluetooth traffic, not just the hood's.
+captures/
