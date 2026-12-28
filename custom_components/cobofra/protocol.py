@@ -1,7 +1,7 @@
 """The hood's messages, as recorded from the MY HOOD app.
 
-Only messages seen in a recording are built here. See the README for the
-recording and for what is still unknown.
+Only messages seen in a recording are built here. See docs/development.md for the
+protocol and for what is still unknown.
 """
 
 from dataclasses import dataclass
