@@ -11,6 +11,7 @@ from pathlib import Path
 from bleak import BleakClient, BleakScanner
 from bleak.exc import BleakError
 
+from .timeline import Row
 from .uuids import COMMAND, RESPONSE, SERVICE
 
 
@@ -112,9 +113,9 @@ async def inspect(seconds: float, output: Path | None) -> None:
         await asyncio.sleep(seconds)
 
 
-async def replay(writes: list[dict], listen: float = 5) -> None:
+async def replay(writes: list[Row], listen: float = 5) -> None:
     """Send captured writes in order, unchanged, and show what comes back."""
-    if any(w["uuid"] != COMMAND or w["direction"] != "phone->hood" for w in writes):
+    if not all(write.is_command for write in writes):
         raise SystemExit("Only captured writes to the command characteristic can be replayed.")
     async with _connected() as client:
         start = time.time()
@@ -124,8 +125,8 @@ async def replay(writes: list[dict], listen: float = 5) -> None:
 
         await client.start_notify(RESPONSE, show)
         for write in writes:
-            payload = bytes.fromhex(write["value"])
+            payload = bytes.fromhex(write.value)
             print(f"{time.time() - start:7.2f}s -> {payload.hex(' ')}")
-            await client.write_gatt_char(COMMAND, payload, response=write["operation"] == "write")
+            await client.write_gatt_char(COMMAND, payload, response=write.operation == "write")
             await asyncio.sleep(0.5)
         await asyncio.sleep(listen)

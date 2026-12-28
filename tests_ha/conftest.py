@@ -1,5 +1,6 @@
 """A simulated hood that answers the way the real one did on 2026-12-28."""
 
+import asyncio
 from unittest.mock import patch
 
 from bleak.exc import BleakError
@@ -21,11 +22,17 @@ class FakeHood:
         self.silent = self.unreachable = False
         self.is_connected = False
         self.connections = 0
+        self.failed_attempts = 0
+        self.answer_delay = self.disconnect_delay = 0
         self.notify = self.on_disconnect = None
 
     async def establish(self, client_class, device, name, disconnected_callback=None, **kwargs):
         if self.unreachable:
             raise BleakError("out of range")
+        if self.is_connected:
+            raise BleakError("already connected to something else")
+        for _ in range(self.failed_attempts):
+            disconnected_callback(object())  # The link came up and dropped, and Bleak tried again.
         self.is_connected = True
         self.connections += 1
         self.on_disconnect = disconnected_callback
@@ -37,6 +44,7 @@ class FakeHood:
 
     async def disconnect(self):
         self.drop()
+        await asyncio.sleep(self.disconnect_delay)
 
     def drop(self):
         if self.is_connected:
@@ -61,7 +69,11 @@ class FakeHood:
         self.answer(bytes([0x06, 0x01, self.speed, self.light, 0x00, 0x01, 0x00]))
 
     def answer(self, body):
-        self.notify(None, bytearray(b"\x00" + self.pin + body))
+        message = bytearray(b"\x00" + self.pin + body)
+        if self.answer_delay:
+            asyncio.get_running_loop().call_later(self.answer_delay, self.notify, None, message)
+        else:
+            self.notify(None, message)
 
 
 @pytest.fixture(autouse=True)

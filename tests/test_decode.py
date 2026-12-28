@@ -4,6 +4,8 @@ import asyncio
 import json
 import struct
 import uuid
+from contextlib import asynccontextmanager
+from dataclasses import asdict, replace
 
 import pytest
 
@@ -94,8 +96,9 @@ def test_only_the_hood_is_selected_and_named():
             ]
         )
     )
-    (hood,) = cli.select_hood(connections, None, None)
-    assert [(o.name, o.uuid, o.value.hex()) for o in hood.operations] == [
+    (hood,) = att.find_hood(connections)
+    rows = timeline.build([hood], hood.uuids, [], 0)
+    assert [(row.operation, row.uuid, row.value) for row in rows] == [
         ("write-no-response", COMMAND, "0102"),
         ("notify", RESPONSE, "df"),
     ]
@@ -133,9 +136,9 @@ def test_truncated_pdu_does_not_stop_decoding():
 def test_actions_line_up_after_clock_correction():
     connections = att.analyse(records([connected(0x40, HOOD), pdu(OUT, 0x40, b"\x52\x11\x00\x01")]))
     actions = [{"time": 1100.5, "label": "light on"}]
-    row = timeline.build(connections, actions, 1000.0)["operations"][0]
-    assert (row["time"], row["action"]) == (1101.0, "light on")
-    assert "== light on" in timeline.render({"operations": [row]})
+    (row,) = timeline.build(connections, {}, actions, 1000.0)
+    assert (row.time, row.action) == (1101.0, "light on")
+    assert "== light on" in timeline.render([row])
 
 
 def test_the_two_broadcast_blocks_are_kept_apart():
@@ -154,16 +157,46 @@ def test_changed_bytes():
     assert live.changed_bytes("aabb", "aabc") == "byte 1: bb -> bc"
 
 
-@pytest.mark.parametrize("bad", [{"uuid": RESPONSE}, {"direction": "hood->phone"}])
-def test_replay_refuses_anything_but_command_writes(bad):
-    row = {"uuid": COMMAND, "direction": "phone->hood", "operation": "write", "value": "01"} | bad
+def command(**changes):
+    row = timeline.Row(
+        time=1.0, connection=0, direction="phone->hood", operation="write-no-response",
+        handle=0x11, uuid=COMMAND, value="01", action="x",
+    )
+    return replace(row, **changes)
+
+
+def save_rows(folder, *rows):
+    (folder / "hood.json").write_text(json.dumps({"operations": [asdict(row) for row in rows]}))
+
+
+@pytest.mark.parametrize("bad", [{"uuid": RESPONSE}, {"direction": "hood->phone"}, {"operation": "read"}])
+def test_replay_refuses_anything_but_command_writes(bad, monkeypatch):
+    monkeypatch.setattr(live, "_connected", lambda: pytest.fail("connected"))
     with pytest.raises(SystemExit):
-        asyncio.run(live.replay([row]))
+        asyncio.run(live.replay([command(), command(**bad)]))
+
+
+def test_replay_writes_each_command_the_way_it_was_captured(monkeypatch):
+    sent = []
+
+    class Client:
+        async def start_notify(self, *_):
+            pass
+
+        async def write_gatt_char(self, uuid_, payload, response):
+            sent.append((uuid_, payload, response))
+
+    @asynccontextmanager
+    async def connected_client():
+        yield Client()
+
+    monkeypatch.setattr(live, "_connected", connected_client)
+    asyncio.run(live.replay([command(value="0102"), command(operation="write")], listen=0))
+    assert sent == [(COMMAND, b"\x01\x02", False), (COMMAND, b"\x01", True)]
 
 
 def test_replay_sends_nothing_without_a_yes(tmp_path, monkeypatch):
-    row = {"index": 0, "uuid": COMMAND, "direction": "phone->hood", "operation": "write", "value": "01", "action": "x"}
-    (tmp_path / "hood.json").write_text(json.dumps({"operations": [row]}))
+    save_rows(tmp_path, command())
     monkeypatch.setattr("builtins.input", lambda _: "y")
     monkeypatch.setattr(live, "replay", lambda *_: pytest.fail("sent"))
     monkeypatch.setattr("sys.argv", ["hood", "replay", str(tmp_path), "0"])
@@ -184,16 +217,57 @@ def test_a_later_capture_without_discovery_uses_the_remembered_layout(tmp_path, 
     assert row["uuid"] == COMMAND
 
 
+STATUS_REQUEST = b"\x52\x11\x00" + bytes.fromhex("00aabb01010000")
+
+
+def decoded(target, items, gatt=None):
+    """Decode a capture of `items`. Returns the names of the characteristics used."""
+    target.mkdir()
+    (target / "raw.pcap").write_bytes(as_pcap(records(items)))
+    (target / "session.json").write_text(json.dumps({"clock_offset": 0, "actions": []}))
+    assert cli.decode(cli.argparse.Namespace(capture=target, connection=None, gatt=gatt)) == 0
+    return [row["uuid"] for row in json.loads((target / "hood.json").read_text())["operations"]]
+
+
+def test_the_layout_is_learned_from_the_first_capture_that_has_it(tmp_path):
+    without = [advert(), connected(0x40, HOOD), pdu(OUT, 0x40, STATUS_REQUEST)]
+    complete = [advert(), connected(0x40, HOOD), *discovery(0x40), pdu(OUT, 0x40, STATUS_REQUEST)]
+    assert decoded(tmp_path / "1", without) == [None]
+    assert decoded(tmp_path / "2", complete) == [COMMAND]
+    assert decoded(tmp_path / "3", without) == [COMMAND]
+
+
+def test_a_layout_without_the_command_characteristic_is_not_final(tmp_path):
+    descriptor = [pdu(OUT, 0x40, b"\x04\x14\x00\x14\x00"), pdu(IN, 0x40, b"\x05\x01\x14\x00\x02\x29")]
+    complete = [advert(), connected(0x40, HOOD), *discovery(0x40), pdu(OUT, 0x40, STATUS_REQUEST)]
+    assert decoded(tmp_path / "1", [advert(), connected(0x40, HOOD), *descriptor, pdu(OUT, 0x40, STATUS_REQUEST)]) == [None]
+    decoded(tmp_path / "2", complete)
+    assert decoded(tmp_path / "3", [advert(), connected(0x40, HOOD), pdu(OUT, 0x40, STATUS_REQUEST)]) == [COMMAND]
+
+
+def test_a_layout_saved_by_inspect_is_left_alone(tmp_path):
+    saved = json.dumps([{"handle": 0x11, "uuid": COMMAND, "properties": ["write"], "value": None}])
+    (tmp_path / "gatt.json").write_text(saved)
+    decoded(tmp_path / "1", [advert(), connected(0x40, HOOD), *discovery(0x40)])
+    assert (tmp_path / "gatt.json").read_text() == saved
+
+
+def test_a_mistyped_layout_file_is_not_ignored(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        decoded(tmp_path / "1", [advert(), connected(0x40, HOOD)], gatt=tmp_path / "typo.json")
+
+
+def test_the_status_request_is_enough_to_recognise_the_hood(tmp_path):
+    others = pdu(OUT, 0x41, b"\x52\x11\x00\x01")
+    assert decoded(tmp_path / "1", [pdu(OUT, 0x40, STATUS_REQUEST), others]) == [None]
+
+
 def test_replay_with_yes_sends_exactly_the_chosen_writes(tmp_path, monkeypatch):
-    rows = [
-        {"index": i, "uuid": COMMAND, "direction": "phone->hood", "operation": "write-no-response", "value": v, "action": "x"}
-        for i, v in enumerate(("01", "02", "03"))
-    ]
-    (tmp_path / "hood.json").write_text(json.dumps({"operations": rows}))
+    save_rows(tmp_path, *(command(index=i, value=v) for i, v in enumerate(("01", "02", "03"))))
     sent = []
 
     async def fake_replay(writes):
-        sent.extend(w["value"] for w in writes)
+        sent.extend(write.value for write in writes)
 
     monkeypatch.setattr(live, "replay", fake_replay)
     monkeypatch.setattr("sys.argv", ["hood", "replay", str(tmp_path), "0", "2", "--yes"])

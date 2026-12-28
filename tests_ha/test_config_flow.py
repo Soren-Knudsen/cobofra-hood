@@ -79,3 +79,28 @@ async def test_change_the_pin(hass, hood, running):
     assert result["reason"] == "reconfigure_successful"
     await hass.async_block_till_done()
     assert running.data[CONF_PIN] == "1122" and running.state is ConfigEntryState.LOADED
+
+
+@pytest.mark.parametrize(
+    ("unreachable", "errors"), [(False, {CONF_PIN: "wrong_pin"}), (True, {"base": "cannot_connect"})]
+)
+async def test_a_new_pin_that_does_not_work_is_not_saved(hass, hood, running, unreachable, errors):
+    result = await running.start_reconfigure_flow(hass)
+    hood.unreachable = unreachable
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_PIN: "9999"})
+    assert (result["type"], result["errors"]) == (FlowResultType.FORM, errors)
+    assert running.data[CONF_PIN] == PIN
+
+
+async def test_the_old_pin_keeps_working_after_a_wrong_new_one(hass, hood, running):
+    result = await running.start_reconfigure_flow(hass)
+    await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_PIN: "9999"})
+    await hass.async_block_till_done()
+    assert running.state is ConfigEntryState.LOADED and hood.is_connected
+
+
+async def test_a_malformed_new_pin_does_not_interrupt_the_hood(hass, hood, running):
+    result = await running.start_reconfigure_flow(hass)
+    await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_PIN: "x"})
+    await hass.async_block_till_done()
+    assert hood.is_connected and hood.connections == 1

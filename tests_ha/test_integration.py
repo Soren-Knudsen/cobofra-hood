@@ -1,7 +1,9 @@
 import asyncio
 from datetime import timedelta
+import gc
 from unittest.mock import patch
 
+from bleak.exc import BleakError
 from conftest import ADDRESS, PIN
 import pytest
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
@@ -83,6 +85,58 @@ async def test_lost_connection_shows_as_unavailable_and_comes_back(hass, hood, r
     assert hood.connections == 2
 
 
+async def test_a_lost_connection_fails_the_command_at_once(hass, hood, running):
+    hood.silent = True
+    asyncio.get_running_loop().call_later(0.01, hood.drop)
+    with pytest.raises(HoodError, match="connection was lost"):
+        await running.runtime_data.set_light(True)
+
+
+async def test_unloading_fails_a_waiting_command_at_once(hass, hood, running):
+    hood.silent = True
+    command = asyncio.create_task(running.runtime_data.set_light(True))
+    await asyncio.sleep(0)
+    await hass.config_entries.async_unload(running.entry_id)
+    with pytest.raises(HoodError, match="connection was lost"):
+        await command
+
+
+async def test_a_drop_during_the_write_is_reported_once(hass, hood, running):
+    async def drop(*_, **__):
+        hood.drop()
+        raise BleakError("gone")
+
+    hood.write_gatt_char = drop
+    problems = []
+    hass.loop.set_exception_handler(lambda _, context: problems.append(context["message"]))
+    with pytest.raises(HoodError, match="gone"):
+        await running.runtime_data.set_light(True)
+    gc.collect()
+    assert problems == []
+
+
+async def test_a_message_while_disconnecting_does_not_revive_the_connection(hass, hood, running):
+    hood.disconnect_delay = 0.02
+    asyncio.get_running_loop().call_later(0.01, hood.push)
+    await running.runtime_data.disconnect()
+    assert not running.runtime_data.connected
+
+
+async def test_another_pin_while_idle_does_not_spoil_the_next_command(hass, hood, running):
+    hood.notify(None, bytearray.fromhex("00 ff ff 02 07 00"))
+    hood.answer_delay = 0.01
+    await call(hass, "light", "turn_on")
+    assert hass.states.get(LIGHT).state == "on"
+
+
+async def test_a_connection_that_needed_a_second_attempt_is_not_polled(hass, hood, entry):
+    hood.failed_attempts = 1
+    hood.answer_delay = 0.001
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await asyncio.sleep(0.1)
+    assert len(hood.received) == 1
+
+
 async def wait_for(hass, condition, seconds=5):
     async with asyncio.timeout(seconds):
         while not condition():
@@ -110,6 +164,24 @@ async def test_unload_lets_go_of_the_hood(hass, hood, running):
     assert await hass.config_entries.async_unload(running.entry_id)
     assert not hood.is_connected
     assert hass.states.get(FAN).state == "unavailable"
+
+
+async def test_a_slow_unload_does_not_reconnect(hass, hood, running):
+    hood.disconnect_delay = 0.1
+    with patch("custom_components.cobofra.hood.RECONNECT_DELAYS", (0,)):
+        assert await hass.config_entries.async_unload(running.entry_id)
+    assert (hood.connections, hood.is_connected) == (1, False)
+
+
+async def test_a_failed_setup_lets_go_of_the_hood(hass, hood, entry):
+    with patch.object(hass.config_entries, "async_forward_entry_setups", side_effect=RuntimeError):
+        assert not await hass.config_entries.async_setup(entry.entry_id)
+    assert not hood.is_connected
+
+
+async def test_stopping_home_assistant_lets_go_of_the_hood(hass, hood, running):
+    await hass.async_stop(force=True)
+    assert not hood.is_connected
 
 
 async def test_only_known_commands_are_ever_sent(hass, hood, running):

@@ -39,17 +39,15 @@ class Hood:
         self._find_device = find_device
         self._client: BleakClientWithServiceCache | None = None
         self._command_lock = asyncio.Lock()
-        self._news = asyncio.Condition()
-        self._messages = 0
-        self._wrong_pin = False
+        # What the command being sent waits for. The lock allows one at a time.
+        self._reply: tuple[Callable[[HoodState], bool], asyncio.Future[None]] | None = None
         self._disconnected = asyncio.Event()
         self._listeners: set[Callable[[], None]] = set()
-        self._pending: set[asyncio.Task[None]] = set()
 
     @property
     def connected(self) -> bool:
         """Whether the state is live."""
-        return self._client is not None and self._client.is_connected and self.state is not None
+        return self.state is not None
 
     def add_listener(self, listener: Callable[[], None]) -> Callable[[], None]:
         """Call `listener` on every change. Returns a function that stops it."""
@@ -62,7 +60,6 @@ class Hood:
         if device is None:
             raise HoodError("The hood is not in range of any Bluetooth adapter")
         self._disconnected.clear()
-        self._wrong_pin = False
         try:
             self._client = await establish_connection(
                 BleakClientWithServiceCache,
@@ -83,100 +80,94 @@ class Hood:
     async def disconnect(self) -> None:
         """Close the connection, so that the app can use the hood."""
         client, self._client = self._client, None
-        self.state = None
+        self._lost()
         if client is not None:
             with contextlib.suppress(BleakError, TimeoutError):
                 await client.disconnect()
-        self._notify()
 
     async def run(self) -> None:
-        """Check the connection now and then, and restore it when it is lost."""
+        """Hold the connection: check it, restore it, and let go of it when cancelled."""
         failures = 0
-        while True:
-            if self.connected:
-                failures = 0
-                with contextlib.suppress(TimeoutError):
-                    async with asyncio.timeout(CHECK_INTERVAL):
-                        await self._disconnected.wait()
-                if self.connected:
-                    try:
-                        await self.refresh()
-                    except HoodError as error:
-                        _LOGGER.debug("%s stopped answering: %s", self.name, error)
-                        await self.disconnect()
-                continue
-            await asyncio.sleep(RECONNECT_DELAYS[min(failures, len(RECONNECT_DELAYS) - 1)])
-            failures += 1
-            try:
-                await self.connect()
-            except HoodError as error:
-                _LOGGER.debug("Could not reconnect to %s: %s", self.name, error)
+        try:
+            while True:
+                try:
+                    if self.connected:
+                        failures = 0
+                        with contextlib.suppress(TimeoutError):
+                            async with asyncio.timeout(CHECK_INTERVAL):
+                                await self._disconnected.wait()
+                        if self.connected:
+                            await self.refresh()
+                        continue
+                    await asyncio.sleep(RECONNECT_DELAYS[min(failures, len(RECONNECT_DELAYS) - 1)])
+                    failures += 1
+                    await self.connect()
+                except HoodError as error:
+                    _LOGGER.debug("Lost %s: %s", self.name, error)
+                    await self.disconnect()
+        finally:
+            await self.disconnect()
 
     async def refresh(self) -> None:
         """Read the state from the hood."""
-        async with self._command_lock:
-            await self._send(protocol.read_status(self._pin), lambda state: True)
+        await self._send(protocol.read_status(self._pin), lambda state: True)
 
     async def set_light(self, on: bool) -> None:
         """Turn the light on or off and wait for the hood to confirm it."""
-        async with self._command_lock:
-            await self._send(protocol.set_light(self._pin, on), lambda state: state.light is on)
+        await self._send(protocol.set_light(self._pin, on), lambda state: state.light is on)
 
     async def set_speed(self, speed: int) -> None:
         """Set the fan speed and wait for the hood to confirm it."""
-        async with self._command_lock:
-            await self._send(protocol.set_speed(self._pin, speed), lambda state: state.speed == speed)
+        await self._send(protocol.set_speed(self._pin, speed), lambda state: state.speed == speed)
 
     async def _send(self, command: bytes, done: Callable[[HoodState], bool]) -> None:
-        client = self._client
-        if client is None or not client.is_connected:
-            raise HoodError("The hood is not connected")
-        seen = self._messages
-
-        def answered() -> bool:
-            return self._wrong_pin or (
-                self._messages > seen and self.state is not None and done(self.state)
-            )
-
-        try:
-            async with asyncio.timeout(REPLY_TIMEOUT):
-                await client.write_gatt_char(COMMAND_UUID, command, response=False)
-                async with self._news:
-                    await self._news.wait_for(answered)
-        except TimeoutError as error:
-            raise HoodError("The hood did not confirm the command") from error
-        except BleakError as error:
-            raise HoodError(f"Could not send the command: {error}") from error
-        if self._wrong_pin:
-            raise WrongPin("The hood uses a different PIN")
+        async with self._command_lock:
+            if self._client is None or not self._client.is_connected:
+                raise HoodError("The hood is not connected")
+            reply = asyncio.get_running_loop().create_future()
+            self._reply = (done, reply)
+            try:
+                async with asyncio.timeout(REPLY_TIMEOUT):
+                    await self._client.write_gatt_char(COMMAND_UUID, command, response=False)
+                    await reply
+            except TimeoutError as error:
+                raise HoodError("The hood did not confirm the command") from error
+            except BleakError as error:
+                raise HoodError(f"Could not send the command: {error}") from error
+            finally:
+                self._reply = None
+                reply.cancel()  # Also keeps asyncio from logging an error nobody waited for.
 
     def _on_message(self, _: object, data: bytearray) -> None:
+        if self._client is None:
+            return  # A last message while disconnecting.
         message = protocol.parse(bytes(data))
         if message is None:
             _LOGGER.debug("Unknown message from %s: %s", self.name, data.hex(" "))
-            return
-        self._wrong_pin = message.pin != self._pin
-        if message.state is None and not self._wrong_pin:
-            return
-        if not self._wrong_pin:
-            changed = message.state != self.state
-            self.state = message.state
-            self._messages += 1
+        elif message.pin != self._pin:
+            self._fail(WrongPin("The hood uses a different PIN"))
+        elif message.state is not None:
+            changed, self.state = message.state != self.state, message.state
             if changed:
                 self._notify()
-        task = asyncio.get_running_loop().create_task(self._wake())
-        self._pending.add(task)
-        task.add_done_callback(self._pending.discard)
-
-    async def _wake(self) -> None:
-        async with self._news:
-            self._news.notify_all()
+            if self._reply and self._reply[0](message.state) and not self._reply[1].done():
+                self._reply[1].set_result(None)
 
     def _on_disconnect(self, client: BleakClientWithServiceCache) -> None:
-        if client is self._client or self._client is None:
-            self.state = None
+        # Bleak also reports attempts that failed before it handed over a connection.
+        if client is self._client:
             self._disconnected.set()
-            self._notify()
+            self._lost()
+
+    def _lost(self) -> None:
+        self.state = None
+        self._fail(HoodError("The connection was lost"))
+        self._notify()
+
+    def _fail(self, error: HoodError) -> None:
+        """End the wait for a reply, if there is one."""
+        if self._reply and not self._reply[1].done():
+            self._reply[1].set_exception(error)
 
     def _notify(self) -> None:
         for listener in list(self._listeners):
