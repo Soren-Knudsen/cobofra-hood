@@ -12,18 +12,26 @@ See the [test report](#test-report-2026-12-28).
 (`light.cobofra`). It needs Home Assistant 2026.10 or newer, and a Bluetooth adapter or an
 [ESPHome Bluetooth proxy](https://esphome.io/components/bluetooth_proxy) with active connections near the hood.
 
-Install:
+### Install
 
 1. Make a Home Assistant backup.
-2. In Home Assistant, open the Marketplace (HACS before 2026.11) and add
-   `https://github.com/Soren-Knudsen/cobofra-hood` as a custom repository of type Integration.
-   Download it and restart Home Assistant.
-   Without the Marketplace: copy `custom_components/cobofra` to `/config/custom_components/cobofra` and restart.
-3. Close MY HOOD on every phone. The hood shows up under Settings > Devices & services. Enter the PIN.
+2. Click the button, download Cobofra Hood and restart Home Assistant.
 
-Remove: delete the hood under Devices & services, remove it in the Marketplace (or delete the folder) and restart.
+   [![Open Cobofra Hood in the Marketplace of your Home Assistant.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=Soren-Knudsen&repository=cobofra-hood&category=integration)
 
-How it behaves:
+3. Close MY HOOD on every phone, click this button and enter the PIN. The hood must be within Bluetooth range.
+
+   [![Add Cobofra Hood to your Home Assistant.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=cobofra)
+
+If the first button does not work, open the Marketplace (HACS before 2026.11) and add
+`https://github.com/Soren-Knudsen/cobofra-hood` as a custom repository of type Integration. You can also copy
+`custom_components/cobofra` to `/config/custom_components/cobofra` yourself.
+
+### Remove
+
+Delete the hood under Devices & services, remove it in the Marketplace (or delete the folder) and restart.
+
+### How it behaves
 
 - It stays connected, so changes made with the physical remote show up right away. MY HOOD probably
   cannot connect at the same time. To use the app, disable the integration first.
