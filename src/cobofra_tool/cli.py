@@ -4,35 +4,23 @@ import argparse
 import asyncio
 import json
 import sys
+from dataclasses import asdict
 from pathlib import Path
 
 from . import att, capture, live, timeline
+from .uuids import COMMAND
 
 
-def select_hood(connections: list[att.Connection], wanted: int | None, gatt: Path | None):
-    """Pick the hood's connections, or explain what to do when that is unclear."""
-    if wanted is not None:
-        chosen = [c for c in connections if c.index == wanted]
-    else:
-        chosen = [c for c in connections if c.is_hood]
-    if gatt:
-        known = {item["handle"]: item["uuid"] for item in json.loads(gatt.read_text())}
-        for connection in chosen:
-            connection.uuids = known | connection.uuids
-            att.label(connection)
-    return chosen
+def _read_layout(path: Path) -> dict[int, str]:
+    return {item["handle"]: item["uuid"] for item in json.loads(path.read_text())}
 
 
 def decode(args) -> int:
     connections, session = capture.load(args.capture)
-    # iPhones ask for the hood's layout only once, so later captures lack it.
-    layout = args.capture.parent / "gatt.json"
-    if args.gatt is None and layout.exists():
-        args.gatt = layout
-    if args.connection is None and args.gatt and not any(c.is_hood for c in connections):
-        matches = [c.index for c in connections if att.looks_like_hood(c)]
-        args.connection = matches[0] if len(matches) == 1 else None
-    chosen = select_hood(connections, args.connection, args.gatt)
+    if args.connection is None:
+        chosen = att.find_hood(connections)
+    else:
+        chosen = [c for c in connections if c.index == args.connection]
     if not chosen:
         print("Could not tell which connection is the hood. Connections in this trace:")
         for c in connections:
@@ -40,12 +28,21 @@ def decode(args) -> int:
             print(f"  {c.index}: {len(c.operations)} operations, {writes} writes")
         print("Pick one with --connection N, and add --gatt from `hood inspect --save` if names are missing.")
         return 1
-    if not layout.exists():
-        names = {h: u for c in chosen for h, u in c.uuids.items()}
-        layout.write_text(json.dumps([{"handle": h, "uuid": u} for h, u in names.items()], indent=2))
-    document = timeline.build(chosen, session["actions"], session["clock_offset"])
+
+    # iPhones ask for the hood's layout only once, so it is kept for later captures.
+    # A capture can hold a part of it, which is no use without the command characteristic.
+    remembered_in = args.capture.parent / "gatt.json"
+    remembered = _read_layout(remembered_in) if remembered_in.exists() else {}
+    layout = _read_layout(args.gatt) if args.gatt else remembered
+    for connection in chosen:
+        layout = layout | connection.uuids
+    if COMMAND in layout.values() and COMMAND not in remembered.values():
+        remembered_in.write_text(json.dumps([{"handle": h, "uuid": u} for h, u in layout.items()], indent=2))
+
+    rows = timeline.build(chosen, layout, session["actions"], session["clock_offset"])
+    document = {"actions": session["actions"], "operations": [asdict(row) for row in rows]}
     (args.capture / "hood.json").write_text(json.dumps(document, indent=2))
-    text = timeline.render(document)
+    text = timeline.render(rows)
     (args.capture / "hood.txt").write_text(text + "\n")
     print(text)
     print(f"\nSaved hood-only data in {args.capture / 'hood.json'}")
@@ -53,8 +50,8 @@ def decode(args) -> int:
 
 
 def replay(args) -> int:
-    rows = json.loads((args.capture / "hood.json").read_text())["operations"]
-    by_index = {row["index"]: row for row in rows}
+    document = json.loads((args.capture / "hood.json").read_text())
+    by_index = {row["index"]: timeline.Row(**row) for row in document["operations"]}
     try:
         writes = [by_index[i] for i in args.index]
     except KeyError as missing:
@@ -62,7 +59,7 @@ def replay(args) -> int:
         return 1
     print("This will send to the hood, exactly as captured:")
     for write in writes:
-        print(f"  [{write['index']}] {bytes.fromhex(write['value']).hex(' ')}   (seen at: {write['action']})")
+        print(f"  [{write.index}] {bytes.fromhex(write.value).hex(' ')}   (seen at: {write.action})")
     if not args.yes:
         answer = input("Is someone next to the hood, and should this be sent? Type yes: ")
         if answer.strip().lower() != "yes":

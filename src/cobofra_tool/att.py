@@ -40,8 +40,19 @@ class Connection:
         return self.advertised_hood or any(u.startswith("a0e4000") for u in self.uuids.values())
 
 
-def looks_like_hood(connection: Connection) -> bool:
-    """Recognise the hood by its status request: 00, two pairing bytes, 01 01 00 00."""
+def find_hood(connections: list[Connection]) -> list[Connection]:
+    """The hood's connections, or none when that is unclear.
+
+    A phone that knows the hood skips discovery, and the broadcast can be missing
+    too. A single connection with the hood's status request is then the hood.
+    """
+    certain = [c for c in connections if c.is_hood]
+    likely = [c for c in connections if _asked_for_status(c)]
+    return certain or (likely if len(likely) == 1 else [])
+
+
+def _asked_for_status(connection: Connection) -> bool:
+    """Look for the status request: 00, two pairing bytes, 01 01 00 00."""
     return any(
         op.name == "write-no-response" and len(op.value) == 7 and op.value[0] == 0 and op.value[3:] == b"\x01\x01\x00\x00"
         for op in connection.operations
@@ -90,14 +101,7 @@ def analyse(records: Iterable[Record]) -> list[Connection]:
 
     for connection in connections:
         connection.advertised_hood = connection.address in hood_addresses
-        label(connection)
     return connections
-
-
-def label(connection: Connection) -> None:
-    for operation in connection.operations:
-        if operation.handle is not None:
-            operation.uuid = connection.uuids.get(operation.handle, operation.uuid)
 
 
 def _event(data, live, hood_addresses, open_connection) -> None:
