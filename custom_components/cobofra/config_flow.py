@@ -82,8 +82,14 @@ class CobofraConfigFlow(ConfigFlow, domain=DOMAIN):
             except ValueError:
                 errors = {CONF_PIN: "invalid_pin"}
             else:
-                # The running entry holds the only connection, so the reload does the check.
-                return self.async_update_reload_and_abort(entry, data_updates=user_input)
+                # The hood takes one connection at a time, so the entry lets go during the check.
+                await self.hass.config_entries.async_unload(entry.entry_id)
+                try:
+                    errors = await self._try(entry.data[CONF_ADDRESS], user_input[CONF_PIN])
+                    if not errors:
+                        return self.async_update_and_abort(entry, data_updates=user_input)
+                finally:
+                    self.hass.config_entries.async_schedule_reload(entry.entry_id)
         return self.async_show_form(
             step_id="reconfigure",
             data_schema=probatio.Schema({probatio.Required(CONF_PIN): str}),
