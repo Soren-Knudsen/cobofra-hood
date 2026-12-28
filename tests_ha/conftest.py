@@ -19,7 +19,7 @@ class FakeHood:
         self.pin = bytes.fromhex("152b")
         self.speed = self.light = 0
         self.received: list[str] = []
-        self.silent = self.unreachable = False
+        self.silent = self.unreachable = self.keeps_pin = False
         self.is_connected = False
         self.connections = 0
         self.failed_attempts = 0
@@ -57,6 +57,11 @@ class FakeHood:
         if self.silent:
             return
         body = data[3:]
+        if body[:2] == b"\x03\x05":  # A new PIN. The hood confirms it, but sends no status.
+            if not self.keeps_pin:
+                self.pin = bytes(body[2:4])
+            self.answer(b"\x02\x05\x00")
+            return
         if body[1] == 0x07:
             self.speed = body[2]
         elif body[1] == 0x09:

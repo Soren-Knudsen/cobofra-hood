@@ -17,6 +17,7 @@ PIN = bytes.fromhex("152b")
         (protocol.set_speed(PIN, 2), "00 15 2b 02 07 02 00 00"),
         (protocol.set_speed(PIN, 3), "00 15 2b 03 07 03 00 00"),
         (protocol.set_speed(PIN, 4), "00 15 2b 03 07 04 00 00"),
+        (protocol.set_pin(PIN), "00 00 00 03 05 15 2b 00 00"),
     ],
 )
 def test_commands_match_the_recording(message, recorded):

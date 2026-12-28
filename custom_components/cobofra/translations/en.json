@@ -4,29 +4,34 @@
     "step": {
       "user": {
         "title": "Connect to the hood",
-        "description": "Close the MY HOOD app on every phone first.",
+        "description": "Close the MY HOOD app first if a phone uses it. You do not need the app.",
         "data": {
           "address": "Hood",
-          "pin": "PIN"
+          "pin": "PIN",
+          "set_pin": "Set this as the hood's new PIN"
         },
         "data_description": {
-          "pin": "The four digits you use in the MY HOOD app."
+          "pin": "Four digits. The MY HOOD app uses the same PIN.",
+          "set_pin": "Turn this on if you want a new PIN or do not know the current one. Phones with MY HOOD must then use the new PIN."
         }
       },
       "reconfigure": {
         "title": "Change the PIN",
         "data": {
-          "pin": "PIN"
+          "pin": "PIN",
+          "set_pin": "Set this as the hood's new PIN"
         },
         "data_description": {
-          "pin": "The four digits you use in the MY HOOD app."
+          "pin": "Four digits. The MY HOOD app uses the same PIN.",
+          "set_pin": "Turn this on if you want a new PIN or do not know the current one. Phones with MY HOOD must then use the new PIN."
         }
       }
     },
     "error": {
       "cannot_connect": "Could not connect. Close the MY HOOD app and check that a Bluetooth adapter or proxy is near the hood.",
       "invalid_pin": "The PIN must be four digits.",
-      "wrong_pin": "The hood uses a different PIN."
+      "wrong_pin": "The hood uses a different PIN. If you do not know it, set a new one below.",
+      "pin_not_set": "The hood kept its old PIN."
     },
     "abort": {
       "already_configured": "This hood is already set up.",

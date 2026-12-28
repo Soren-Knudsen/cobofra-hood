@@ -6,7 +6,7 @@ import pytest
 
 from bleak.backends.device import BLEDevice
 from bleak.backends.scanner import AdvertisementData
-from custom_components.cobofra.const import DOMAIN, SERVICE_UUID
+from custom_components.cobofra.const import CONF_SET_PIN, DOMAIN, SERVICE_UUID
 from homeassistant.config_entries import SOURCE_BLUETOOTH, SOURCE_USER, ConfigEntryState
 from homeassistant.const import CONF_ADDRESS, CONF_PIN
 from homeassistant.data_entry_flow import FlowResultType
@@ -26,8 +26,10 @@ async def start(hass, source, data=None, found=()):
         return await hass.config_entries.flow.async_init(DOMAIN, context={"source": source}, data=data)
 
 
-async def finish(hass, result, pin=PIN):
-    return await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_ADDRESS: ADDRESS, CONF_PIN: pin})
+async def finish(hass, result, pin=PIN, **more):
+    return await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_ADDRESS: ADDRESS, CONF_PIN: pin, **more}
+    )
 
 
 @pytest.mark.parametrize("source", [SOURCE_BLUETOOTH, SOURCE_USER])
@@ -104,3 +106,47 @@ async def test_a_malformed_new_pin_does_not_interrupt_the_hood(hass, hood, runni
     await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_PIN: "x"})
     await hass.async_block_till_done()
     assert hood.is_connected and hood.connections == 1
+
+
+SET_PIN_1122 = "00 00 00 03 05 16 0b 00 00"
+
+
+async def test_setup_with_a_new_pin(hass, hood):
+    result = await finish(hass, await start(hass, SOURCE_BLUETOOTH, advert()), "1122", set_pin=True)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"] == {CONF_ADDRESS: ADDRESS, CONF_PIN: "1122"}
+    await hass.async_block_till_done()
+    assert result["result"].state is ConfigEntryState.LOADED
+    assert hood.received.count(SET_PIN_1122) == 1 and hood.pin == bytes((22, 11))
+
+
+async def test_the_pin_is_only_set_when_asked(hass, hood):
+    result = await finish(hass, await start(hass, SOURCE_BLUETOOTH, advert()), "1122")
+    assert result["errors"] == {CONF_PIN: "wrong_pin"}
+    await finish(hass, result, "12", set_pin=True)
+    await finish(hass, result)
+    await hass.async_block_till_done()
+    assert not [message for message in hood.received if message.startswith("00 00 00")]
+
+
+async def test_set_a_new_pin_later(hass, hood, running):
+    result = await running.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_PIN: "1122", CONF_SET_PIN: True}
+    )
+    assert result["reason"] == "reconfigure_successful"
+    await hass.async_block_till_done()
+    assert dict(running.data) == {CONF_ADDRESS: ADDRESS, CONF_PIN: "1122"}
+    assert running.state is ConfigEntryState.LOADED
+    assert hood.received.count(SET_PIN_1122) == 1
+
+
+async def test_a_hood_that_keeps_its_pin(hass, hood, running):
+    hood.keeps_pin = True
+    result = await running.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_PIN: "1122", CONF_SET_PIN: True}
+    )
+    assert result["errors"] == {CONF_PIN: "pin_not_set"}
+    await hass.async_block_till_done()
+    assert running.data[CONF_PIN] == PIN and running.state is ConfigEntryState.LOADED

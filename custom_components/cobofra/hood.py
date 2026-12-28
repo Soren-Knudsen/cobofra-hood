@@ -40,7 +40,7 @@ class Hood:
         self._client: BleakClientWithServiceCache | None = None
         self._command_lock = asyncio.Lock()
         # What the command being sent waits for. The lock allows one at a time.
-        self._reply: tuple[Callable[[HoodState], bool], asyncio.Future[None]] | None = None
+        self._reply: tuple[Callable[[HoodState | None], bool], asyncio.Future[None]] | None = None
         self._disconnected = asyncio.Event()
         self._listeners: set[Callable[[], None]] = set()
 
@@ -54,8 +54,8 @@ class Hood:
         self._listeners.add(listener)
         return lambda: self._listeners.discard(listener)
 
-    async def connect(self) -> None:
-        """Connect and read the state."""
+    async def connect(self, *, set_pin: bool = False) -> None:
+        """Connect and read the state. `set_pin` first makes our PIN the hood's PIN."""
         device = self._find_device()
         if device is None:
             raise HoodError("The hood is not in range of any Bluetooth adapter")
@@ -69,6 +69,8 @@ class Hood:
                 ble_device_callback=lambda: self._find_device() or device,
             )
             await self._client.start_notify(RESPONSE_UUID, self._on_message)
+            if set_pin:
+                await self._send(protocol.set_pin(self._pin), lambda state: True)
             await self.refresh()
         except (BleakError, TimeoutError) as error:
             await self.disconnect()
@@ -110,17 +112,23 @@ class Hood:
 
     async def refresh(self) -> None:
         """Read the state from the hood."""
-        await self._send(protocol.read_status(self._pin), lambda state: True)
+        await self._send(protocol.read_status(self._pin), lambda state: state is not None)
 
     async def set_light(self, on: bool) -> None:
         """Turn the light on or off and wait for the hood to confirm it."""
-        await self._send(protocol.set_light(self._pin, on), lambda state: state.light is on)
+        await self._send(
+            protocol.set_light(self._pin, on), lambda state: state is not None and state.light is on
+        )
 
     async def set_speed(self, speed: int) -> None:
         """Set the fan speed and wait for the hood to confirm it."""
-        await self._send(protocol.set_speed(self._pin, speed), lambda state: state.speed == speed)
+        await self._send(
+            protocol.set_speed(self._pin, speed),
+            lambda state: state is not None and state.speed == speed,
+        )
 
-    async def _send(self, command: bytes, done: Callable[[HoodState], bool]) -> None:
+    async def _send(self, command: bytes, done: Callable[[HoodState | None], bool]) -> None:
+        """Send a command and wait for a message that `done` accepts; it gets None without a state."""
         async with self._command_lock:
             if self._client is None or not self._client.is_connected:
                 raise HoodError("The hood is not connected")
@@ -146,9 +154,9 @@ class Hood:
             _LOGGER.debug("Unknown message from %s: %s", self.name, data.hex(" "))
         elif message.pin != self._pin:
             self._fail(WrongPin("The hood uses a different PIN"))
-        elif message.state is not None:
-            changed, self.state = message.state != self.state, message.state
-            if changed:
+        else:
+            if message.state is not None and message.state != self.state:
+                self.state = message.state
                 self._notify()
             if self._reply and self._reply[0](message.state) and not self._reply[1].done():
                 self._reply[1].set_result(None)

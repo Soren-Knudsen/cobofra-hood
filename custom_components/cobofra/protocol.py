@@ -59,6 +59,11 @@ def set_speed(pin: bytes, speed: int) -> bytes:
     return b"\x00" + pin + _SPEED[speed]
 
 
+def set_pin(new: bytes) -> bytes:
+    """Give the hood a new PIN. The app sent this without the old one."""
+    return b"\x00\x00\x00\x03\x05" + new + b"\x00\x00"
+
+
 def parse(data: bytes) -> Message | None:
     """Read a message from the hood, or return None if it is not one."""
     if len(data) < 5 or data[0] != 0:

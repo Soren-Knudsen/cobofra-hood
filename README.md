@@ -19,7 +19,9 @@ See the [test report](#test-report-2026-12-28).
 
    [![Open Cobofra Hood in the Marketplace of your Home Assistant.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=Soren-Knudsen&repository=cobofra-hood&category=integration)
 
-3. Close MY HOOD on every phone, click this button and enter the PIN. The hood must be within Bluetooth range.
+3. Click this button and enter the hood's PIN. If you do not know it, choose four digits and turn on
+   "Set this as the hood's new PIN". You do not need the MY HOOD app, but if a phone has it, close it first.
+   The hood must be within Bluetooth range.
 
    [![Add Cobofra Hood to your Home Assistant.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=cobofra)
 
@@ -38,8 +40,10 @@ Delete the hood under Devices & services, remove it in the Marketplace (or delet
 - A command counts only when the hood confirms it. Otherwise Home Assistant shows an error.
 - When the connection is lost, both entities become unavailable, and it reconnects by itself.
 - Turning the fan on without a speed uses the last speed, or 2 the first time, like the remote.
-- PIN `ABCD` is sent as the numbers `CD`, `AB`. This is a guess from the two recorded bytes and has not
-  been compared with the real PIN. If setup rejects the right PIN, `encode_pin` in `protocol.py` is wrong.
+- To change the PIN later, choose Reconfigure on the hood. Phones with MY HOOD must then use the new PIN.
+- PIN `ABCD` is sent as the numbers `CD`, `AB`. This fits both PINs in the recording, but has not been
+  checked against the app. If setup rejects the right PIN, or MY HOOD rejects one set here, `encode_pin` in
+  `protocol.py` is wrong.
 - There is no dimming, timer or filter entity, because no recording shows how they work.
 
 Tests: `python tests_ha/run.py` with `pytest-homeassistant-custom-component`.
@@ -48,11 +52,12 @@ Tests: `python tests_ha/run.py` with `pytest-homeassistant-custom-component`.
 
 | What | Result |
 |---|---|
-| 50 tests in Home Assistant 2026.10.4, simulated hood | Passed |
-| The same 50 tests in 2026.12.3, with one test-kit helper stubbed because no kit exists for it yet | Passed |
+| 68 tests in Home Assistant 2026.10.4, simulated hood | Passed |
+| The same 68 tests in 2026.12.3, with one test-kit helper stubbed because no kit exists for it yet | Passed |
 | `hood.py` from a Mac to the real hood: connect, read status, stay connected 16 s, disconnect | Worked |
 | All light and fan commands to the real hood, sent with `hood replay` | Confirmed by the hood |
 | Light and fan commands to the real hood, sent by the integration | Not tested |
+| Setting a new PIN: MY HOOD did it in the recording, and the integration sends the same bytes | Not tested on the real hood |
 | Setup, PIN entry and control in a real Home Assistant, directly or through a proxy | Not tested |
 | MY HOOD while Home Assistant is connected | Not tested |
 
@@ -94,19 +99,20 @@ in the capture and must not go into shared code.
 | Fan speed 1, 2 | `00 PP PP 02 07 01 00 00`, `00 PP PP 02 07 02 00 00` |
 | Fan speed 3, 4 | `00 PP PP 03 07 03 00 00`, `00 PP PP 03 07 04 00 00` |
 | Fan off | `00 PP PP 03 07 00 00 00` |
+| Set a new PIN `NN NN` | `00 00 00 03 05 NN NN 00 00` |
 
 Status is `00 PP PP 06 01 SS LL 00 01 00`: `SS` is the fan speed (0-4) and `LL` the light
 (`00` or `64`, which is 100). The hood confirms a command with `00 PP PP 02 RR 00` (`RR` is `07`
-or `09`), then sends a new status. It also sends a status when the physical remote is used.
+or `09`), then sends a new status. It confirms a new PIN with `00 NN NN 02 05 00` and sends no status. It also sends a status when the physical remote is used.
 
 Not known:
 
 - Why speeds 1 and 2 use `02` where 0, 3 and 4 use `03`. Send each speed as captured.
 - Whether light values between `00` and `64` dim the light.
 - What the values behind `01 0e` (`00 00 00 00`) and `01 0f` (`67 02 00 00`) mean.
-- Whether the hood checks `PP PP`. When the app rejected the PIN, the app sent one value and the
-  hood answered with another. After the PIN was fixed, both were the same. The hood's
-  broadcast still contains the earlier value, so that is not simply the current `PP PP`.
+- When the hood checks `PP PP`. It answered a status request with a wrong PIN, using its own PIN in the
+  answer, and it accepted a new PIN from an app that sent `00 00` as the old one. Whether it needs
+  something else first, such as a button press, and whether it checks the PIN for light and fan is unknown.
 - Timer: the app sent nothing to the hood during the timer steps.
 
 In the 2026-12-28 capture the step names run one step late, because each action was done before Enter.
